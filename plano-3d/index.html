@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Plano 3D – Unidad tipo (1° al 7° piso)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1b1d22; font-family: system-ui, -apple-system, sans-serif; color: #eee; overflow: hidden; }
+  #ui { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; z-index: 2; }
+  button { background: #2c3038; color: #eee; border: 1px solid #484d58; border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 14px; }
+  button.on { background: #c96f3b; border-color: #c96f3b; }
+  label { font-size: 13px; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,.35); padding: 6px 10px; border-radius: 8px; }
+  #info { position: absolute; bottom: 12px; left: 12px; max-width: 440px; font-size: 13px; line-height: 1.45; background: rgba(0,0,0,.5); padding: 10px 12px; border-radius: 8px; z-index: 2; }
+  #info b { color: #f0b080; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="ui">
+  <button id="b3d" class="on">Vista 3D</button>
+  <button id="bplan">Planta</button>
+  <label>Altura de muros
+    <input id="h" type="range" min="2.2" max="3.0" step="0.05" value="2.6">
+    <span id="hv">2.60</span>&nbsp;m
+  </label>
+</div>
+
+<div id="info">
+  <b>Unidad tipo · 1° al 7° piso</b><br>
+  Dormitorio 1 y 2, estar-comedor, cocina, baño, lavadero y balcón.<br>
+  <b>Medidas estimadas:</b> la foto está recortada a la derecha y no trae cotas.
+  Tomé 1 px ≈ 1 cm. Las zonas de la derecha (cocina, baño, lavadero) son aproximadas.
+  Para ajustar, cambiá los valores de <code>rooms</code> y <code>walls</code> en el script.
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* =========================================================
+   DATOS DEL PLANO (metros). X = ancho, Z = profundidad.
+   Z = 0 es el frente del estar (abajo en la foto), Z crece hacia arriba.
+   ========================================================= */
+
+// Ambientes: floor = [x0, z0, x1, z1], color del piso y etiqueta
+const rooms = [
+  { name: 'Balcón',        x0: -0.55, z0: 0.65, x1: 0.20, z1: 4.50, color: 0x9cc29a, label: [-0.19, 2.6] },
+  { name: 'Dormitorio 1',  x0: 0.20,  z0: 5.60, x1: 3.70, z1: 8.95, color: 0xe9dcc7, label: [1.95, 7.9] },
+  { name: 'Dormitorio 2',  x0: 0.20,  z0: 3.45, x1: 4.50, z1: 5.60, color: 0xe9dcc7, label: [2.35, 4.5] },
+  { name: 'Estar-comedor', x0: 0.20,  z0: 0.00, x1: 6.20, z1: 3.45, color: 0xf3e9d6, label: [3.2, 1.7] },
+  { name: 'Lavadero',      x0: 6.20,  z0: 0.00, x1: 7.00, z1: 3.45, color: 0xd5dde4, label: [6.6, 1.7] },
+  { name: 'Cocina',        x0: 5.30,  z0: 3.45, x1: 7.00, z1: 6.45, color: 0xd8e6cf, label: [6.15, 5.0] },
+  { name: 'Baño',          x0: 4.50,  z0: 6.45, x1: 7.00, z1: 8.95, color: 0xcfe6ee, label: [5.75, 8.1] },
+  { name: 'Hall',          x0: 4.50,  z0: 3.45, x1: 5.30, z1: 6.45, color: 0xeeeeee, label: null },
+];
+
+// Muros: [x0, z0, x1, z1, espesor, tipo]  tipo: 'ext' (exterior) | 'int' | 'bal' (baranda)
+const walls = [
+  // Perímetro exterior
+  [0.20, 0.00, 7.00, 0.00, 0.15, 'ext'],
+  [0.20, 8.95, 7.00, 8.95, 0.15, 'ext'],
+  [0.20, 0.00, 0.20, 8.95, 0.15, 'ext'],
+  [7.00, 0.00, 7.00, 8.95, 0.15, 'ext'],   // derecha: estimado (recortado en la foto)
+  // Interiores
+  [0.20, 5.60, 4.50, 5.60, 0.10, 'int'],   // dorm 1 / dorm 2
+  [0.20, 3.45, 6.20, 3.45, 0.10, 'int'],   // dorm 2 / estar
+  [3.70, 6.35, 3.70, 8.95, 0.10, 'int'],   // ducto baño (izq.)
+  [4.50, 6.35, 4.50, 8.95, 0.10, 'int'],   // ducto baño (der.)
+  [3.70, 6.35, 4.50, 6.35, 0.10, 'int'],
+  [3.70, 3.45, 3.70, 4.85, 0.10, 'int'],   // placard dorm 2
+  [3.70, 4.85, 4.50, 4.85, 0.10, 'int'],
+  [4.50, 3.45, 4.50, 6.45, 0.10, 'int'],   // dorm 2 / hall
+  [4.50, 6.45, 7.00, 6.45, 0.10, 'int'],   // baño / cocina
+  [5.30, 3.45, 5.30, 6.45, 0.10, 'int'],   // hall / cocina
+  [6.20, 0.00, 6.20, 3.45, 0.10, 'int'],   // estar / lavadero
+  // Balcón (baranda)
+  [-0.55, 0.65, 0.20, 0.65, 0.05, 'bal'],
+  [-0.55, 4.50, 0.20, 4.50, 0.05, 'bal'],
+  [-0.55, 0.65, -0.55, 4.50, 0.05, 'bal'],
+];
+
+/* =========================================================
+   ESCENA
+   ========================================================= */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b1d22);
+
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 200);
+const CENTER = new THREE.Vector3(3.2, 0, 4.2);
+camera.position.set(14, 13, 17);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.copy(CENTER);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI / 2 - 0.02;
+controls.update();
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(8, 18, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 60 });
+scene.add(sun);
+
+const mat = (color, opts = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0, ...opts });
+
+/* ---------- Losa base ---------- */
+const slab = new THREE.Mesh(new THREE.BoxGeometry(9.5, 0.2, 10.5), mat(0x2a2d34));
+slab.position.set(3.2, -0.1, 4.4);
+slab.receiveShadow = true;
+scene.add(slab);
+
+/* ---------- Pisos y etiquetas ---------- */
+const labelTex = (text) => {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 160;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(0,0,0,0)';
+  g.clearRect(0, 0, c.width, c.height);
+  g.fillStyle = '#222';
+  g.font = 'bold 56px system-ui, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(text, 256, 80);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+};
+
+const floorGroup = new THREE.Group();
+scene.add(floorGroup);
+
+rooms.forEach((r) => {
+  const w = r.x1 - r.x0, d = r.z1 - r.z0;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(r.color));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set((r.x0 + r.x1) / 2, 0.01, (r.z0 + r.z1) / 2);
+  floor.receiveShadow = true;
+  floorGroup.add(floor);
+
+  if (r.label) {
+    const tag = new THREE.Mesh(
+      new THREE.PlaneGeometry(Math.min(w * 0.9, 2.2), 0.6),
+      new THREE.MeshBasicMaterial({ map: labelTex(r.name), transparent: true, depthWrite: false })
+    );
+    tag.rotation.x = -Math.PI / 2;
+    tag.position.set(r.label[0], 0.02, r.label[1]);
+    floorGroup.add(tag);
+  }
+});
+
+/* ---------- Muros (altura escalable con el slider) ---------- */
+const wallGroup = new THREE.Group();
+scene.add(wallGroup);
+const wallMeshes = [];
+const WALL_MATS = {
+  ext: mat(0xf4f1ea),
+  int: mat(0xfbfaf6),
+  bal: mat(0x3a3f48, { metalness: 0.4, roughness: 0.5 }),
+};
+
+walls.forEach(([x0, z0, x1, z1, t, kind]) => {
+  const dx = x1 - x0, dz = z1 - z0;
+  const len = Math.hypot(dx, dz) + t;
+  const geo = new THREE.BoxGeometry(len, 1, t);
+  geo.translate(0, 0.5, 0);           // base en y = 0
+  const m = new THREE.Mesh(geo, WALL_MATS[kind]);
+  m.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2);
+  m.rotation.y = -Math.atan2(dz, dx);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  m.userData.kind = kind;
+  wallGroup.add(m);
+  wallMeshes.push(m);
+});
+
+const H_DEFAULT = 2.6;
+function setWallHeight(h) {
+  wallMeshes.forEach((m) => {
+    m.scale.y = m.userData.kind === 'bal' ? 1.0 : h; // baranda fija a 1 m
+  });
+  document.getElementById('hv').textContent = h.toFixed(2);
+}
+setWallHeight(H_DEFAULT);
+document.getElementById('h').addEventListener('input', (e) => setWallHeight(parseFloat(e.target.value)));
+
+/* ---------- Mobiliario y artefactos (simplificado) ---------- */
+const furnitureGroup = new THREE.Group();
+scene.add(furnitureGroup);
+
+function box(x0, z0, x1, z1, h, color, y0 = 0, opts = {}) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, h, z1 - z0), mat(color, opts));
+  m.position.set((x0 + x1) / 2, y0 + h / 2, (z0 + z1) / 2);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  furnitureGroup.add(m);
+  return m;
+}
+function cyl(x, z, r, h, color, y0 = 0) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24), mat(color));
+  m.position.set(x, y0 + h / 2, z);
+  m.castShadow = true;
+  furnitureGroup.add(m);
+  return m;
+}
+function bed(x0, z0, x1, z1) {
+  box(x0, z0, x1, z1, 0.35, 0x8b6f52);                 // base
+  box(x0 + 0.03, z0 + 0.03, x1 - 0.03, z1 - 0.03, 0.18, 0xffffff, 0.35); // colchón
+}
+
+// Dormitorio 1
+bed(0.50, 6.80, 1.90, 8.70);
+box(0.45, 8.70, 1.95, 8.82, 0.9, 0x8b6f52);            // respaldo
+box(2.40, 8.45, 3.60, 8.85, 2.2, 0xb9a48a);            // placard
+
+// Dormitorio 2
+bed(0.50, 3.65, 1.90, 5.45);
+
+// Estar-comedor
+box(0.60, 0.15, 3.20, 0.95, 0.45, 0x6f7d8c);           // sillón
+box(0.60, 0.15, 3.20, 0.35, 0.85, 0x6f7d8c);           // respaldo sillón
+box(1.10, 1.40, 2.30, 1.90, 0.40, 0x9c7a55);           // mesa ratona
+box(3.90, 1.00, 5.00, 2.20, 0.75, 0x9c7a55);           // mesa comedor
+[[4.10, 0.65], [4.60, 0.65], [4.10, 2.55], [4.60, 2.55]].forEach(([x, z]) =>
+  box(x - 0.2, z - 0.2, x + 0.2, z + 0.2, 0.45, 0x4d3f33));
+
+// Cocina (mesada en L + bacha + anafe)
+box(5.35, 3.50, 5.95, 6.40, 0.90, 0xdedede);
+box(5.35, 5.90, 6.95, 6.40, 0.90, 0xdedede);
+box(5.45, 4.30, 5.85, 4.75, 0.02, 0x222222, 0.9);     // anafe
+cyl(5.60, 6.10, 0.18, 0.02, 0xaaaaaa, 0.9);           // bacha
+
+// Baño
+box(4.60, 8.10, 6.20, 8.85, 0.55, 0xffffff);          // bañera
+box(4.75, 8.20, 6.05, 8.75, 0.02, 0xbfe3ec, 0.55);   // agua
+cyl(4.70, 7.35, 0.20, 0.40, 0xffffff);                // inodoro
+cyl(5.75, 7.20, 0.17, 0.90, 0xffffff);                // lavatorio (pedestal)
+
+// Lavadero (lavarropas)
+box(6.30, 0.20, 6.95, 0.90, 0.85, 0xf0f0f0);
+
+/* ---------- Ejes / referencias ---------- */
+const grid = new THREE.GridHelper(12, 12, 0x3a3f48, 0x2a2d34);
+grid.position.set(3.2, -0.21, 4.4);
+scene.add(grid);
+
+/* ---------- Vistas ---------- */
+const btn3d = document.getElementById('b3d');
+const btnPlan = document.getElementById('bplan');
+function setView(mode) {
+  if (mode === 'plan') {
+    camera.position.set(CENTER.x, 24, CENTER.z + 0.001);
+    controls.enableRotate = false;
+    btnPlan.classList.add('on'); btn3d.classList.remove('on');
+  } else {
+    camera.position.set(14, 13, 17);
+    controls.enableRotate = true;
+    btn3d.classList.add('on'); btnPlan.classList.remove('on');
+  }
+  controls.target.copy(CENTER);
+  controls.update();
+}
+btn3d.addEventListener('click', () => setView('3d'));
+btnPlan.addEventListener('click', () => setView('plan'));
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+(function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+})();
+</script>
+</body>
+</html>
